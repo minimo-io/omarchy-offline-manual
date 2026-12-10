@@ -21,6 +21,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections import deque
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, as_completed, wait
 from pathlib import Path
 
 ALLOWED_PREFIXES = ("/manual/", "/_astro/", "/assets/", "/brand/")
@@ -280,7 +281,9 @@ def main() -> int:
     parser.add_argument("--out", required=True, help="output directory (served root)")
     parser.add_argument("--url-prefix", default="", help="language code used as served-root prefix (cross-language links)")
     parser.add_argument("--language-sites", default="", help="JSON file mapping host -> language code")
+    parser.add_argument("--workers", type=int, default=8, help="parallel downloads (default 8)")
     args = parser.parse_args()
+    workers = max(1, min(16, args.workers))
 
     language_sites: dict = {}
     if args.language_sites:
@@ -295,34 +298,44 @@ def main() -> int:
 
     seed = fetch_key(urllib.parse.urljoin(site, "manual/"))
     seen = {seed}
-    queue = deque([seed])
     stored: dict[str, str] = {}  # fetch key -> relative file path
     total_bytes = 0
 
-    while queue:
-        url = queue.popleft()
-        rel = served_file_rel(urllib.parse.urlsplit(url).path)
-        dest = out / rel
-        try:
-            content_type = fetch_to(url, dest)
-        except RuntimeError:
-            if url == seed:
-                raise
-            print(f"warning: skipping unreachable {url}", flush=True)
-            continue
-        if content_type is None:
-            print(f"warning: skipping missing {url}", flush=True)
-            continue
-        stored[url] = rel
-        total_bytes += dest.stat().st_size
-        if len(stored) % 25 == 0:
-            print(f"...{len(stored)} files, {total_bytes // 1024} KiB", flush=True)
-        if content_type in ("text/html", "text/css", "text/javascript", "application/javascript") or rel.endswith((".html", ".css", ".js")):
-            text = dest.read_text(encoding="utf-8", errors="ignore")
-            for next_url in extract_links(text, url, origin_host):
-                if next_url not in seen:
-                    seen.add(next_url)
-                    queue.append(next_url)
+    # Parallel BFS: the site serves each file independently, and sequential
+    # requests are latency-bound (~1s each), which made a full language take
+    # minutes. Workers only fetch/write distinct files; all bookkeeping
+    # (seen/stored/total) stays on the main thread.
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        futures = {}
+
+        def submit(url: str) -> None:
+            rel = served_file_rel(urllib.parse.urlsplit(url).path)
+            futures[pool.submit(fetch_to, url, out / rel)] = (url, rel)
+
+        submit(seed)
+        while futures:
+            done, _pending = wait(futures, return_when=FIRST_COMPLETED)
+            for future in done:
+                url, rel = futures.pop(future)
+                try:
+                    content_type = future.result()
+                except RuntimeError:
+                    if url == seed:
+                        raise
+                    print(f"warning: skipping unreachable {url}", flush=True)
+                    continue
+                if content_type is None:
+                    continue  # dead link on the site; already warned enough
+                stored[url] = rel
+                total_bytes += (out / rel).stat().st_size
+                if len(stored) % 25 == 0:
+                    print(f"...{len(stored)} files, {total_bytes // 1024} KiB", flush=True)
+                if content_type in ("text/html", "text/css", "text/javascript", "application/javascript") or rel.endswith((".html", ".css", ".js")):
+                    text = (out / rel).read_text(encoding="utf-8", errors="ignore")
+                    for next_url in extract_links(text, url, origin_host):
+                        if next_url not in seen:
+                            seen.add(next_url)
+                            submit(next_url)
 
     if len(stored) < 10:
         print(f"error: only {len(stored)} files downloaded; refusing to publish", file=sys.stderr)
@@ -338,22 +351,29 @@ def main() -> int:
             text = (out / rel).read_text(encoding="utf-8", errors="ignore")
             templates |= find_template_dirs(text)
             slugs |= find_slugs(text)
+    template_tasks: dict[str, str] = {}  # url -> relative file path
     for directory, ext in sorted(templates):
         for slug in sorted(slugs)[:300]:
             url_path = f"{directory}{slug}{ext}"
             url = fetch_key(urllib.parse.urljoin(site, url_path.lstrip("/")))
-            if url in stored:
-                continue
-            rel = served_file_rel(url_path)
-            dest = out / rel
-            try:
-                content_type = fetch_to(url, dest)
-            except RuntimeError:
-                continue
-            if content_type is None:
-                continue
-            stored[url] = rel
-            total_bytes += dest.stat().st_size
+            if url not in stored:
+                template_tasks[url] = served_file_rel(url_path)
+    if template_tasks:
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            futures = {
+                pool.submit(fetch_to, url, out / rel): (url, rel)
+                for url, rel in template_tasks.items()
+            }
+            for future in as_completed(futures):
+                url, rel = futures[future]
+                try:
+                    content_type = future.result()
+                except RuntimeError:
+                    continue
+                if content_type is None:
+                    continue
+                stored[url] = rel
+                total_bytes += (out / rel).stat().st_size
 
     for rel in stored.values():
         if rel.endswith((".html", ".css", ".js")):
