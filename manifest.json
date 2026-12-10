@@ -1,0 +1,20 @@
+{
+  "schemaVersion": 1,
+  "id": "io.github.minimo-io.offline-manual",
+  "name": "Offline Manual",
+  "version": "1.0.0",
+  "author": "minimo-io",
+  "license": "MIT",
+  "description": "Download the Omarchy manual once and read it fully offline. Left click opens the latest downloaded copy; right click shows actions.",
+  "kinds": ["bar-widget"],
+  "entryPoints": {
+    "barWidget": "BarWidget.qml"
+  },
+  "barWidget": {
+    "displayName": "Offline Manual",
+    "description": "Open and update the locally downloaded Omarchy manual.",
+    "category": "Utilities",
+    "allowMultiple": false,
+    "defaultSection": "right"
+  }
+}

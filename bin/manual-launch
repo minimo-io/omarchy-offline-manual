@@ -1,0 +1,173 @@
+#!/bin/bash
+# Open the latest downloaded Omarchy manual, online or offline.
+#
+#   manual-launch              Open your system language's copy.
+#   manual-launch --lang pt-BR Open the Brazilian Portuguese copy
+#                              (downloaded on first use while online).
+#
+# - If a copy exists it opens immediately (no waiting on the network).
+# - When online, a background check (at most once a day) refreshes the copy
+#   if the site changed, so the next launch sees the latest version.
+# - If no copy exists yet, it downloads one first; offline that fails with a
+#   notification telling you to connect once.
+# - All downloaded languages are served from one local root; the manual's
+#   own language picker links to the local copies, and languages that have
+#   not been downloaded yet land on a local placeholder page.
+#
+# Environment:
+#   OMARCHY_OFFLINE_MANUAL_NO_UPDATE=1    never check for updates
+#   OMARCHY_OFFLINE_MANUAL_NO_DOWNLOAD=1  fail instead of downloading
+#   OMARCHY_OFFLINE_MANUAL_PORT=<port>    local server port (default 8931)
+#   OMARCHY_OFFLINE_MANUAL_LANG=<code>    language, same as --lang
+
+set -uo pipefail
+
+source "$(dirname -- "${BASH_SOURCE[0]}")/_common.sh"
+
+LANG_ARG=""
+while (( $# )); do
+  case "$1" in
+    --lang)
+      shift
+      [[ ${1:-} =~ ^[A-Za-z][A-Za-z-]*$ ]] || { echo "manual-launch: invalid language: ${1:-}" >&2; exit 2; }
+      LANG_ARG="$1" ;;
+    -h|--help)
+      sed -n '2,25p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+      exit 0 ;;
+    *) echo "manual-launch: unknown argument: $1" >&2; exit 2 ;;
+  esac
+  shift
+done
+[[ -n $LANG_ARG ]] && export OMARCHY_OFFLINE_MANUAL_LANG="$LANG_ARG"
+
+LANG_CODE="$(current_language)"
+STATE="$(state_dir)"
+STATE_ROOT_DIR="$(state_root)"
+mkdir -p "$STATE"
+CURRENT_DIR="$(current_version_dir "$STATE")"
+
+if [[ -z ${CURRENT_DIR:-} || ! -f $CURRENT_DIR/manual/index.html ]]; then
+  if [[ -n ${OMARCHY_OFFLINE_MANUAL_NO_DOWNLOAD:-} ]]; then
+    notify "Offline Manual" "No downloaded manual for $LANG_CODE yet. Connect to the internet once and try again." critical
+    exit 1
+  fi
+  notify "Offline Manual" "Downloading the $LANG_CODE manual for offline use…"
+  if ! "$PLUGIN_DIR/bin/manual-update" >>"$STATE/update.log" 2>&1; then
+    notify "Offline Manual" "Download failed. Check your connection and try again." critical
+    exit 1
+  fi
+  CURRENT_DIR="$(current_version_dir "$STATE")"
+fi
+
+# Background refresh check, at most once a day, only when a copy exists.
+if [[ -z ${OMARCHY_OFFLINE_MANUAL_NO_UPDATE:-} ]]; then
+  ATTEMPT="$STATE/last-check-attempt"
+  NOW="$(date +%s)"
+  LAST="$(stat -c %Y "$ATTEMPT" 2>/dev/null || echo 0)"
+  if (( NOW - LAST > 86400 )); then
+    touch "$ATTEMPT"
+    nohup "$PLUGIN_DIR/bin/manual-update" --if-changed >>"$STATE/update.log" 2>&1 &
+  fi
+fi
+
+# --- Combined served root: one symlink per downloaded language -------------
+SERVED="$STATE_ROOT_DIR/served"
+mkdir -p "$SERVED"
+
+for dir in "$STATE_ROOT_DIR"/*/; do
+  [[ -d $dir ]] || continue
+  code="$(basename "$dir")"
+  [[ $code == "served" ]] && continue
+  if [[ -f $dir/current/manual/index.html ]]; then
+    if [[ -d $SERVED/$code && ! -L $SERVED/$code ]]; then
+      rm -rf "$SERVED/$code"  # placeholder -> real copy
+    fi
+    ln -sfn "../$code/current" "$SERVED/$code"
+  fi
+done
+
+# Local index + placeholders for languages not downloaded yet, so every
+# language-picker link in the manual lands somewhere useful offline.
+LOCALES="${OMARCHY_PATH:-/usr/share/omarchy}/default/i18n/locales.json"
+if [[ -f $LOCALES ]] && command -v jq >/dev/null 2>&1; then
+  LIST_ITEMS=""
+  while IFS=$'\t' read -r code name; do
+    [[ $code =~ ^[A-Za-z][A-Za-z-]*$ ]] || continue
+    if [[ -f $SERVED/$code/manual/index.html && -L $SERVED/$code ]]; then
+      LIST_ITEMS+="    <li><a href=\"/$code/manual/\">$name</a> — downloaded</li>"
+    else
+      mkdir -p "$SERVED/$code/manual"
+      if [[ ! -L $SERVED/$code ]]; then
+        cat >"$SERVED/$code/manual/index.html" <<EOF
+<!DOCTYPE html><html lang="$code"><head><meta charset="utf-8">
+<title>$name — Omarchy Manual</title></head>
+<body style="font-family:monospace;background:#16161e;color:#c0caf5;padding:2rem">
+<h1>$name ($code)</h1>
+<p>This language of the manual is not downloaded yet.</p>
+<p>While online, run:<br><code>$PLUGIN_DIR/bin/manual-update --lang $code</code></p>
+<p><a href="/" style="color:#9ece6a">Back to language list</a></p>
+</body></html>
+EOF
+      fi
+      LIST_ITEMS+="    <li>$name — not downloaded (run: manual-update --lang $code)</li>"
+    fi
+    LIST_ITEMS+=$'\n'
+  done < <(jq -r 'to_entries[] | [.key, .value.name] | @tsv' "$LOCALES" 2>/dev/null)
+
+  cat >"$SERVED/index.html" <<EOF
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
+<title>Omarchy Manual — Offline</title></head>
+<body style="font-family:monospace;background:#16161e;color:#c0caf5;padding:2rem">
+<h1>Omarchy Manual (offline)</h1>
+<ul>
+$LIST_ITEMS</ul>
+</body></html>
+EOF
+fi
+
+# --- Serve the combined root on localhost, open the language ---------------
+PORT="${OMARCHY_OFFLINE_MANUAL_PORT:-8931}"
+URL="http://127.0.0.1:$PORT/$LANG_CODE/manual/"
+PID_FILE="$STATE_ROOT_DIR/server-$PORT.pid"
+DIR_FILE="$STATE_ROOT_DIR/server-$PORT.dir"
+
+server_healthy() {
+  curl -fs --max-time 2 "$URL" >/dev/null 2>&1
+}
+
+serve_matches_current() {
+  [[ -f $DIR_FILE && $(cat "$DIR_FILE") == "$SERVED" ]] && server_healthy
+}
+
+if ! serve_matches_current; then
+  # Stop a stale server from an older layout (only if it is verifiably ours).
+  if [[ -f $PID_FILE ]]; then
+    OLD_PID="$(cat "$PID_FILE" 2>/dev/null || true)"
+    if [[ $OLD_PID =~ ^[0-9]+$ ]] && [[ -r /proc/$OLD_PID/cmdline ]] &&
+      tr '\0' ' ' <"/proc/$OLD_PID/cmdline" | grep -q "http.server $PORT"; then
+      kill "$OLD_PID" 2>/dev/null || true
+      sleep 0.3
+    fi
+  fi
+
+  nohup python3 -m http.server "$PORT" --bind 127.0.0.1 --directory "$SERVED" \
+    >>"$STATE/server.log" 2>&1 &
+  printf '%s' "$!" >"$PID_FILE"
+  printf '%s' "$SERVED" >"$DIR_FILE"
+
+  for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+    server_healthy && break
+    sleep 0.25
+  done
+fi
+
+if server_healthy; then
+  if command -v omarchy-launch-webapp >/dev/null 2>&1; then
+    exec omarchy-launch-webapp "$URL"
+  elif command -v chromium >/dev/null 2>&1; then
+    exec chromium --app="$URL"
+  fi
+fi
+
+# Fallback: open the files directly.
+exec xdg-open "$CURRENT_DIR/manual/index.html"

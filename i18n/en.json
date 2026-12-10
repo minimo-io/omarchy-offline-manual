@@ -1,0 +1,8 @@
+{
+  "tooltip": "Offline Manual — click to open, right-click for options",
+  "title": "Offline Manual",
+  "body": "Reads the latest downloaded copy of the Omarchy manual stored on this machine. Works without an internet connection; when online it refreshes itself in the background.",
+  "open": "Open offline manual",
+  "update": "Update manual now",
+  "hint": "Tip: run install.sh once to make `omarchy launch manual` open the offline copy."
+}

@@ -1,0 +1,39 @@
+#!/bin/bash
+# Print the state of the offline manual copy (language, version, size, ...).
+
+set -uo pipefail
+
+source "$(dirname -- "${BASH_SOURCE[0]}")/_common.sh"
+
+LANG_CODE="$(current_language)"
+STATE="$(state_dir)"
+CURRENT_DIR="$(current_version_dir "$STATE")"
+
+echo "Language:      $LANG_CODE ($(site_for_language "$LANG_CODE"))"
+echo "State dir:     $STATE"
+
+DOWNLOADED=""
+for dir in "$(state_root)"/*/; do
+  [[ -d $dir ]] || continue
+  code="$(basename "$dir")"
+  [[ $code == "served" ]] && continue
+  [[ -f $dir/current/manual/index.html ]] && DOWNLOADED+="$code "
+done
+echo "Downloaded:    ${DOWNLOADED:-(none)}"
+echo "All languages: $(jq -r 'keys | length' "${OMARCHY_PATH:-/usr/share/omarchy}/default/i18n/locales.json" 2>/dev/null || echo '?') available via manual-update --lang <code> / --all-languages"
+
+if [[ -n ${CURRENT_DIR:-} && -f $CURRENT_DIR/manual/index.html ]]; then
+  echo "Current:       $(basename "$CURRENT_DIR")"
+  echo "Size:          $(du -sh "$CURRENT_DIR" 2>/dev/null | cut -f1)"
+  META="$STATE/$(basename "$CURRENT_DIR").meta"
+  [[ -f $META ]] && sed 's/^/  /' "$META"
+else
+  echo "Current:       none (run manual-update while online)"
+fi
+
+if [[ -f $STATE/last-check ]]; then
+  echo "Last check:    $(date -d "@$(cat "$STATE/last-check")" '+%Y-%m-%d %H:%M' 2>/dev/null || cat "$STATE/last-check")"
+fi
+if [[ -f $STATE/last-success ]]; then
+  echo "Last download: $(date -d "@$(cat "$STATE/last-success")" '+%Y-%m-%d %H:%M' 2>/dev/null || cat "$STATE/last-success")"
+fi

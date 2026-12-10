@@ -1,0 +1,144 @@
+#!/bin/bash
+# Download (or refresh) the offline copy of the Omarchy manual.
+#
+#   manual-update              Always download a fresh copy.
+#   manual-update --if-changed Download only when the site changed since the
+#                              last successful download (ETag/Last-Modified).
+#
+# Versions live under the state directory and `current` is a symlink swapped
+# atomically after a fully successful download, so a failed update never
+# breaks the copy that already works.
+
+set -uo pipefail
+
+source "$(dirname -- "${BASH_SOURCE[0]}")/_common.sh"
+
+IF_CHANGED=0
+FORCE=0
+ALL_LANGUAGES=0
+LANG_ARG=""
+while (( $# )); do
+  case "$1" in
+    --if-changed) IF_CHANGED=1 ;;
+    --force) FORCE=1 ;;
+    --all-languages) ALL_LANGUAGES=1 ;;
+    --lang)
+      shift
+      [[ ${1:-} =~ ^[A-Za-z][A-Za-z-]*$ ]] || { echo "manual-update: invalid language: ${1:-}" >&2; exit 2; }
+      LANG_ARG="$1" ;;
+    *) echo "manual-update: unknown argument: $1" >&2; exit 2 ;;
+  esac
+  shift
+done
+
+LOCALES="${OMARCHY_PATH:-/usr/share/omarchy}/default/i18n/locales.json"
+
+if (( ALL_LANGUAGES )); then
+  # Ensure every language the manual is published in has a local copy.
+  # Unchanged languages are skipped via their ETag (use --force to redo all).
+  codes="$(jq -r 'keys[]' "$LOCALES" 2>/dev/null)" || { echo "manual-update: cannot read $LOCALES" >&2; exit 1; }
+  ok=0; failed=0
+  for code in $codes; do
+    echo "== $code"
+    if (( FORCE )); then
+      cmd=("$PLUGIN_DIR/bin/manual-update" --lang "$code")
+    else
+      cmd=("$PLUGIN_DIR/bin/manual-update" --lang "$code" --if-changed)
+    fi
+    if "${cmd[@]}"; then ok=$((ok + 1)); else failed=$((failed + 1)); fi
+  done
+  notify "Offline Manual" "Language update finished: $ok ok, $failed failed."
+  echo "manual-update --all-languages: $ok ok, $failed failed"
+  (( failed == 0 ))
+  exit $?
+fi
+
+LANG_CODE="${LANG_ARG:-$(current_language)}"
+SITE="$(site_for_language "$LANG_CODE")manual/"
+STATE="$(state_root)/$LANG_CODE"
+VERSIONS="$STATE/versions"
+mkdir -p "$VERSIONS"
+
+exec 9>"$STATE/update.lock"
+if ! flock -n 9; then
+  echo "manual-update: another update is already running" >&2
+  exit 0
+fi
+
+# Ask the server whether the manual changed (cheap HEAD request).
+REMOTE_TAG=""
+curl_status=0
+headers="$(curl -fsSI --max-time 15 -A "omarchy-offline-manual/1.0" "$SITE" 2>/dev/null)" || curl_status=$?
+if (( curl_status == 0 )); then
+  REMOTE_TAG="$(printf '%s\n' "$headers" | tr -d '\r' | awk '
+    { key = tolower($1) }
+    key == "etag:" { etag = $2 }
+    key == "last-modified:" { lm = substr($0, index($0, $2)) }
+    END { printf "%s|%s", etag, lm }')"
+fi
+
+CURRENT_DIR="$(current_version_dir "$STATE")"
+
+if (( IF_CHANGED )) && [[ -n $CURRENT_DIR && -f $CURRENT_DIR/manual/index.html ]]; then
+  if (( curl_status != 0 )); then
+    # Offline (or site unreachable): keep the working copy, say nothing.
+    exit 0
+  fi
+  if [[ -n $REMOTE_TAG && -f $STATE/remote-tag ]] && [[ $REMOTE_TAG == "$(cat "$STATE/remote-tag")" ]]; then
+    date +%s >"$STATE/last-check"
+    exit 0
+  fi
+fi
+
+VERSION_NAME="$(date +%Y%m%d%H%M%S)"
+[[ -e $VERSIONS/$VERSION_NAME ]] && VERSION_NAME="$VERSION_NAME-$$"
+STAGING="$VERSIONS/.staging-$VERSION_NAME"
+mkdir -p "$STAGING"
+
+cleanup() {
+  [[ -n ${STAGING:-} && -d $STAGING ]] && rm -rf "$STAGING"
+  [[ -n ${LANGMAP:-} && -f $LANGMAP ]] && rm -f "$LANGMAP"
+}
+trap cleanup EXIT
+
+# Map every language site host -> language code, so the mirror can rewrite
+# cross-language links (the manual's language picker) to local paths.
+LANGMAP="$(mktemp)"
+if [[ -f $LOCALES ]] && command -v jq >/dev/null 2>&1; then
+  jq -c 'to_entries | map({(.value.site | sub("^https?://"; "") | sub("/+$"; "")): .key}) | add // {}' \
+    "$LOCALES" >"$LANGMAP" 2>/dev/null || echo '{}' >"$LANGMAP"
+else
+  echo '{}' >"$LANGMAP"
+fi
+
+echo "Downloading $SITE -> $STAGING"
+if ! python3 "$PLUGIN_DIR/bin/_mirror.py" --site "$(site_for_language "$LANG_CODE")" --out "$STAGING" \
+  --url-prefix "$LANG_CODE" --language-sites "$LANGMAP"; then
+  notify "Offline Manual" "Download failed — your existing copy (if any) still works." critical
+  exit 1
+fi
+
+mv "$STAGING" "$VERSIONS/$VERSION_NAME"
+trap - EXIT
+
+{
+  printf 'downloaded_at=%s\n' "$(date -Iseconds)"
+  printf 'site=%s\n' "$SITE"
+  printf 'remote_tag=%s\n' "$REMOTE_TAG"
+} >"$STATE/$VERSION_NAME.meta"
+
+# Atomic swap of the `current` symlink.
+ln -s "versions/$VERSION_NAME" "$STATE/.current.tmp.$$"
+mv -Tf "$STATE/.current.tmp.$$" "$STATE/current"
+
+printf '%s' "$REMOTE_TAG" >"$STATE/remote-tag"
+date +%s >"$STATE/last-check"
+date +%s >"$STATE/last-success"
+
+# Keep the two newest versions (the previous one is the fallback).
+while read -r old; do
+  [[ $(readlink -f "$old") != "$VERSIONS/$VERSION_NAME" ]] && rm -rf "$old"
+done < <(ls -1dt "$VERSIONS"/*/ 2>/dev/null | tail -n +3)
+
+notify "Offline Manual" "Manual updated ($(date '+%d %b %Y'))."
+echo "Offline manual updated: $VERSIONS/$VERSION_NAME"
