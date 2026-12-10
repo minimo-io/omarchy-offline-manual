@@ -25,8 +25,9 @@ assert m.is_allowed("/brand/omarchy-logo.svg")
 assert not m.is_allowed("/news/")
 assert m.served_file_rel("/manual/foo/") == "manual/foo/index.html"
 assert m.served_file_rel("/_astro/x.js") == "_astro/x.js"
-assert m.link_target_rel("/manual/bar/", "manual/foo/index.html", "omarchy.org") == "../bar/"
-assert m.link_target_rel("/_astro/x.js", "manual/foo/index.html", "omarchy.org") == "../../_astro/x.js"
+assert m.link_target_rel("/manual/bar/", "manual/foo/index.html", "omarchy.org", None, "en") == "/en/manual/bar/"
+assert m.link_target_rel("/manual/bar/", "manual/index.html", "omarchy.org", None, "en") == "/en/manual/bar/"
+assert m.link_target_rel("/_astro/x.js", "manual/foo/index.html", "omarchy.org", None, "en") == "/en/_astro/x.js"
 assert m.link_target_rel("https://example.com/manual/", "manual/index.html", "omarchy.org") is None
 meta = m.extract_links('<meta property="og:image" content="https://omarchy.org/brand/social/x.png">', "https://omarchy.org/manual/", "omarchy.org")
 assert "https://omarchy.org/brand/social/x.png" in meta, meta
@@ -37,7 +38,7 @@ assert "https://omarchy.org/_astro/client.def.js" in imports, imports
 assert m.find_template_dirs('`/assets/images/theme-previews/${e}.webp`') == {("/assets/images/theme-previews/", ".webp")}
 assert m.find_slugs('{id:`tokyo-night`,name:`Tokyo Night`} slug:"rose-pine"') == {"tokyo-night", "rose-pine"}
 cross = m.link_target_rel("https://omarchy.dk/manual/", "manual/index.html", "omarchy.org", {"omarchy.dk": "da"}, "en")
-assert cross == "../../da/manual/", cross
+assert cross == "/da/manual/", cross
 import tempfile
 from pathlib import Path
 with tempfile.TemporaryDirectory() as td:
@@ -77,5 +78,21 @@ grep -q "manual-launch" "$OMARCHY_OFFLINE_MANUAL_SYSTEM_LAUNCHER"
 ./uninstall.sh >/dev/null
 grep -q "omarchy-launch-webapp" "$OMARCHY_OFFLINE_MANUAL_SYSTEM_LAUNCHER"
 [[ ! -e $OMARCHY_OFFLINE_MANUAL_HOOK ]]
+
+echo "== launch notification (only when a copy is already downloaded)"
+unset XDG_DATA_HOME
+STATE_EN="$HOME/.local/share/io.github.minimo-io.offline-manual/en"
+if [[ -f $STATE_EN/current/manual/index.html ]]; then
+  STUBS="$TMP/stubbin"
+  mkdir -p "$STUBS"
+  printf '#!/bin/bash\necho "$@" >>"%s/notify.log"\n' "$TMP" >"$STUBS/omarchy-notification-send"
+  printf '#!/bin/bash\nexit 0\n' >"$STUBS/omarchy-launch-webapp"
+  chmod +x "$STUBS"/*
+  PATH="$STUBS:$PATH" OMARCHY_OFFLINE_MANUAL_NO_UPDATE=1 "$ROOT/bin/manual-launch" >/dev/null
+  grep -q "Offline copy" "$TMP/notify.log"
+  grep -q "updated" "$TMP/notify.log"
+else
+  echo "skipped: no downloaded en copy in $STATE_EN"
+fi
 
 echo "All smoke tests passed."

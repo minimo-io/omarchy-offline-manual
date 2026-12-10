@@ -95,6 +95,14 @@ most once a day (on launch), or on demand with `bin/manual-update --lang <code> 
   refreshes the manual.
 - **Manually:** right-click → *Update manual now*, or `bin/manual-update`.
 
+You'll always know what's happening: a manual update sends a notification
+when it **starts**, when it **succeeds** ("Manual updated — `<code>` … You
+now have the latest version.") and if it **fails** (your existing copy keeps
+working). Background checks stay silent unless they download something new.
+Every launch also shows a short notification identifying what you opened —
+**"Offline copy — English (en), updated 9 Dec 2026 23:36"** — so you can
+tell the local version from the website at a glance.
+
 Downloads are staged and swapped in atomically: a failed or partial download
 never breaks the copy that already works, and the previous version is kept as
 a fallback.
@@ -105,8 +113,12 @@ a fallback.
   only — no extra dependencies) mirrors just the `/manual/` section plus its
   CSS/JS/images (including runtime-built URLs such as theme previews and
   CSS-mask images), and rewrites links and asset strings to local paths:
-  page links become relative, and strings the site's JavaScript builds at
-  runtime become language-prefixed absolute paths (`/en/…`, `/de/…`).
+  everything becomes a language-prefixed absolute path (`/en/…`, `/de/…`) —
+  the same URL string on every page, so the site's client-side router swaps
+  pages (and keeps their stylesheets) exactly as it does on the official
+  site. The one-time installer step is manual on purpose: `omarchy plugin
+  add` never executes anything, so a human runs `install.sh` to wire the
+  existing `omarchy launch manual` command to the offline copy.
 - Copies live *outside* the plugin folder so `omarchy plugin update` never
   trips over downloaded data, one directory per language:
   - `~/.local/share/io.github.minimo-io.offline-manual/<language>/versions/…`

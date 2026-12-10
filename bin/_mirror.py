@@ -73,7 +73,7 @@ def served_file_rel(url_path: str) -> str:
 
 def link_target_rel(url: str, current_file_rel: str, origin_host: str,
                     language_sites: dict | None = None, url_prefix: str = "") -> str | None:
-    """Convert an absolute same-origin link to a relative link, or None to leave it.
+    """Convert an absolute same-origin link to a language-prefixed local path, or None to leave it.
 
     Links to another language's manual site (host -> language code in
     language_sites) are rewritten to the corresponding local path under the
@@ -86,34 +86,26 @@ def link_target_rel(url: str, current_file_rel: str, origin_host: str,
     parts = urllib.parse.urlsplit(url)
     path = parts.path
 
+    # Absolute, language-prefixed paths ("/en/_astro/…", "/de/manual/…") are
+    # deliberate: every page must reference the same asset URL string. The
+    # site's Astro ClientRouter swaps documents on navigation and dedupes
+    # head elements by URL — with per-page relative hrefs (`../_astro/…` on
+    # the index vs `../../_astro/…` on chapters) it drops the main
+    # stylesheet on swap and the new page renders unstyled. Identical
+    # absolute paths at any depth resolve and dedupe correctly, exactly
+    # like the official site's root-absolute paths.
     if parts.netloc and parts.netloc != origin_host and language_sites:
         code = language_sites.get(parts.netloc)
         if not code or not (path == "/manual" or path.startswith("/manual/")):
             return None
-        served_current = f"{url_prefix}/{current_file_rel}" if url_prefix else current_file_rel
-        current_dir = posixpath.dirname(served_current) or "."
-        file_rel = served_file_rel(f"{code}{path if path != '/manual' else '/manual/'}")
-        if path.endswith("/") or path == "/manual" or "." not in path.rsplit("/", 1)[-1]:
-            target_dir = posixpath.dirname(file_rel)
-            rel = posixpath.relpath(target_dir, current_dir)
-            href = "./" if rel == "." else rel + "/"
-        else:
-            href = posixpath.relpath(file_rel, current_dir)
-        return href + fragment
+        return f"/{code}{path}" + fragment
 
     if parts.netloc and parts.netloc != origin_host:
         return None
     if not is_allowed(path):
         return None
-    current_dir = posixpath.dirname(current_file_rel) or "."
-    file_rel = served_file_rel(path)
-    if path.endswith("/") or path == "/manual" or "." not in path.rsplit("/", 1)[-1]:
-        target_dir = posixpath.dirname(file_rel)
-        rel = posixpath.relpath(target_dir, current_dir)
-        href = "./" if rel == "." else rel + "/"
-    else:
-        href = posixpath.relpath(file_rel, current_dir)
-    return href + fragment
+    prefix = f"/{url_prefix}" if url_prefix else ""
+    return f"{prefix}{path}" + fragment
 
 
 def extract_links(text: str, base_url: str, origin_host: str):

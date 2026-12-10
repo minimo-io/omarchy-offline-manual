@@ -161,6 +161,29 @@ if ! serve_matches_current; then
   done
 fi
 
+# Say what is being opened (offline copy + when it was updated) before the
+# browser window takes the screen.
+UPDATED_TEXT=""
+META="$STATE/$(basename "$CURRENT_DIR").meta"
+DOWNLOADED_AT=""
+[[ -f $META ]] && DOWNLOADED_AT="$(sed -n 's/^downloaded_at=//p' "$META" | head -n 1)"
+if [[ -n $DOWNLOADED_AT ]]; then
+  UPDATED_TEXT="$(date -d "$DOWNLOADED_AT" '+%d %b %Y %H:%M' 2>/dev/null || true)"
+fi
+if [[ -z $UPDATED_TEXT && -f $STATE/last-success ]]; then
+  UPDATED_TEXT="$(date -d "@$(cat "$STATE/last-success")" '+%d %b %Y %H:%M' 2>/dev/null || true)"
+fi
+LANG_NAME="$LANG_CODE"
+if [[ -f $LOCALES ]] && command -v jq >/dev/null 2>&1; then
+  _name="$(jq -r --arg c "$LANG_CODE" '.[$c].name // empty' "$LOCALES" 2>/dev/null || true)"
+  [[ -n $_name ]] && LANG_NAME="$_name"
+fi
+if [[ -n $UPDATED_TEXT ]]; then
+  notify "Offline Manual" "Offline copy — $LANG_NAME ($LANG_CODE), updated $UPDATED_TEXT."
+else
+  notify "Offline Manual" "Offline copy — $LANG_NAME ($LANG_CODE)."
+fi
+
 if server_healthy; then
   if command -v omarchy-launch-webapp >/dev/null 2>&1; then
     exec omarchy-launch-webapp "$URL"

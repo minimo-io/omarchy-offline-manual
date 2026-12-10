@@ -62,6 +62,7 @@ mkdir -p "$VERSIONS"
 exec 9>"$STATE/update.lock"
 if ! flock -n 9; then
   echo "manual-update: another update is already running" >&2
+  (( IF_CHANGED )) || notify "Offline Manual" "An update of the $LANG_CODE manual is already running."
   exit 0
 fi
 
@@ -112,9 +113,12 @@ else
 fi
 
 echo "Downloading $SITE -> $STAGING"
+# Foreground (manual) updates announce their start; background checks stay
+# silent unless they actually download something.
+(( IF_CHANGED )) || notify "Offline Manual" "Updating the $LANG_CODE manual — downloading the latest version (this can take a few minutes)."
 if ! python3 "$PLUGIN_DIR/bin/_mirror.py" --site "$(site_for_language "$LANG_CODE")" --out "$STAGING" \
   --url-prefix "$LANG_CODE" --language-sites "$LANGMAP"; then
-  notify "Offline Manual" "Download failed — your existing copy (if any) still works." critical
+  notify "Offline Manual" "Update of the $LANG_CODE manual failed — your existing copy (if any) still works." critical
   exit 1
 fi
 
@@ -140,5 +144,5 @@ while read -r old; do
   [[ $(readlink -f "$old") != "$VERSIONS/$VERSION_NAME" ]] && rm -rf "$old"
 done < <(ls -1dt "$VERSIONS"/*/ 2>/dev/null | tail -n +3)
 
-notify "Offline Manual" "Manual updated ($(date '+%d %b %Y'))."
+notify "Offline Manual" "Manual updated — $LANG_CODE ($(date '+%d %b %Y')). You now have the latest version."
 echo "Offline manual updated: $VERSIONS/$VERSION_NAME"
