@@ -56,8 +56,10 @@ That's it. Disconnect the network and open the manual — it works.
 The manual is published in **50 languages**, and every one of them can be
 downloaded and read locally — nothing is fetched at reading time.
 
-- Your **system language** is downloaded automatically on first launch.
-- **Any other language:**
+- **Automatic:** first launch (and the widget's *Update manual now*)
+  downloads/refreshes **English plus your system language** — and nothing
+  else. No disk is spent on languages you didn't ask for.
+- **Any other language (optional):**
   ```bash
   bin/manual-update --lang de        # German, for example
   bin/manual-launch --lang pt-BR     # download (once, online) + open
@@ -66,7 +68,7 @@ downloaded and read locally — nothing is fetched at reading time.
   `zh-CN`, …). One language is roughly 20 MB.
 - **All languages at once:**
   ```bash
-  bin/manual-update --all-languages  # ~50 × 20 MB, takes a while
+  bin/manual-update --all-languages  # ~50 × 20 MB ≈ 1 GB disk — only if you really want every language
   bin/manual-update --all-languages --force   # re-download everything
   ```
   Already-current languages are skipped (ETag check), so re-running is cheap.

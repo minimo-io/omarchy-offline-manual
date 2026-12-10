@@ -53,7 +53,26 @@ if (( ALL_LANGUAGES )); then
   exit $?
 fi
 
-LANG_CODE="${LANG_ARG:-$(current_language)}"
+if [[ -z $LANG_ARG ]]; then
+  # Automatic execution (widget button, launcher background check): keep
+  # English and the system language current — nothing else is downloaded
+  # unless the user asks for a specific language with --lang.
+  SYS_LANG="$(current_language)"
+  AUTO_CODES="en"
+  [[ $SYS_LANG != "en" ]] && AUTO_CODES="en $SYS_LANG"
+  overall=0
+  for code in $AUTO_CODES; do
+    echo "== $code (automatic: English + system language)"
+    if (( IF_CHANGED )); then
+      "$PLUGIN_DIR/bin/manual-update" --lang "$code" --if-changed || overall=1
+    else
+      "$PLUGIN_DIR/bin/manual-update" --lang "$code" || overall=1
+    fi
+  done
+  exit $overall
+fi
+
+LANG_CODE="$LANG_ARG"
 SITE="$(site_for_language "$LANG_CODE")manual/"
 STATE="$(state_root)/$LANG_CODE"
 VERSIONS="$STATE/versions"

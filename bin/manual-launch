@@ -59,6 +59,13 @@ if [[ -z ${CURRENT_DIR:-} || ! -f $CURRENT_DIR/manual/index.html ]]; then
   CURRENT_DIR="$(current_version_dir "$STATE")"
 fi
 
+# Automatic execution also keeps an English copy available alongside the
+# system language (best effort: the requested copy above is what opens).
+if [[ -z $LANG_ARG && $LANG_CODE != "en" && -z ${OMARCHY_OFFLINE_MANUAL_NO_DOWNLOAD:-} &&
+  ! -f "$(state_root)/en/current/manual/index.html" ]]; then
+  "$PLUGIN_DIR/bin/manual-update" --lang en >>"$STATE/update.log" 2>&1 || true
+fi
+
 # Background refresh check, at most once a day, only when a copy exists.
 if [[ -z ${OMARCHY_OFFLINE_MANUAL_NO_UPDATE:-} ]]; then
   ATTEMPT="$STATE/last-check-attempt"
@@ -73,6 +80,12 @@ fi
 # --- Combined served root: one symlink per downloaded language -------------
 SERVED="$STATE_ROOT_DIR/served"
 mkdir -p "$SERVED"
+
+# Drop stale language links (e.g. a language copy that was deleted).
+for link in "$SERVED"/*; do
+  [[ -L $link ]] || continue
+  [[ -e $link ]] || rm -f "$link"
+done
 
 for dir in "$STATE_ROOT_DIR"/*/; do
   [[ -d $dir ]] || continue
