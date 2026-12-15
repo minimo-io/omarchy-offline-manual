@@ -31,6 +31,18 @@ while (( $# )); do
   shift
 done
 
+if (( ALL_LANGUAGES )) && [[ -n $LANG_ARG ]]; then
+  echo "manual-update: --all-languages cannot be combined with --lang" >&2
+  exit 2
+fi
+if [[ -n $LANG_ARG ]] && ! validate_lang_code "$LANG_ARG"; then
+  echo "manual-update: unknown language: $LANG_ARG" >&2
+  exit 2
+fi
+if [[ -z $LANG_ARG && -n ${OMARCHY_OFFLINE_MANUAL_LANG:-} ]] && ! validate_lang_code "$OMARCHY_OFFLINE_MANUAL_LANG"; then
+  echo "manual-update: unknown language: $OMARCHY_OFFLINE_MANUAL_LANG" >&2
+  exit 2
+fi
 LOCALES="${OMARCHY_PATH:-/usr/share/omarchy}/default/i18n/locales.json"
 
 if (( ALL_LANGUAGES )); then
@@ -53,10 +65,10 @@ if (( ALL_LANGUAGES )); then
   exit $?
 fi
 
-if [[ -z $LANG_ARG ]]; then
+if [[ -z $LANG_ARG && -z ${OMARCHY_OFFLINE_MANUAL_LANG:-} ]]; then
   # Automatic execution (widget button, launcher background check): keep
   # English and the system language current — nothing else is downloaded
-  # unless the user asks for a specific language with --lang.
+  # unless the user asks for a specific language with --lang or the env var.
   SYS_LANG="$(current_language)"
   AUTO_CODES="en"
   [[ $SYS_LANG != "en" ]] && AUTO_CODES="en $SYS_LANG"
@@ -72,7 +84,7 @@ if [[ -z $LANG_ARG ]]; then
   exit $overall
 fi
 
-LANG_CODE="$LANG_ARG"
+LANG_CODE="${LANG_ARG:-$(current_language)}"
 SITE="$(site_for_language "$LANG_CODE")manual/"
 STATE="$(state_root)/$LANG_CODE"
 VERSIONS="$STATE/versions"
@@ -85,16 +97,26 @@ if ! flock -n 9; then
   exit 0
 fi
 
-# Ask the server whether the manual changed (cheap HEAD request).
+# Sweep staging directories orphaned by a killed earlier run (safe: the
+# flock guarantees no live updater for this language).
+rm -rf "$VERSIONS"/.staging-*
+
+# Ask the server whether the manual changed (cheap HEAD request). Only an
+# HTTPS 2xx response's tag is trusted; anything else means "changed, let the
+# mirror (which validates origin/redirects itself) decide".
 REMOTE_TAG=""
+HTTP_STATUS=""
 curl_status=0
-headers="$(curl -fsSI --max-time 15 -A "omarchy-offline-manual/1.0" "$SITE" 2>/dev/null)" || curl_status=$?
+headers="$(curl -q -fsSI --max-time 15 --proto '=https' --proto-redir '=https' -A "omarchy-offline-manual/1.0" "$SITE" 2>/dev/null)" || curl_status=$?
 if (( curl_status == 0 )); then
-  REMOTE_TAG="$(printf '%s\n' "$headers" | tr -d '\r' | awk '
-    { key = tolower($1) }
-    key == "etag:" { etag = $2 }
-    key == "last-modified:" { lm = substr($0, index($0, $2)) }
-    END { printf "%s|%s", etag, lm }')"
+  HTTP_STATUS="$(printf '%s\n' "$headers" | head -n 1 | awk '{print $2}')"
+  if [[ $HTTP_STATUS =~ ^2 ]]; then
+    REMOTE_TAG="$(printf '%s\n' "$headers" | tr -d '\r' | awk '
+      { key = tolower($1) }
+      key == "etag:" { etag = $2 }
+      key == "last-modified:" { lm = substr($0, index($0, $2)) }
+      END { printf "%s|%s", etag, lm }')"
+  fi
 fi
 
 CURRENT_DIR="$(current_version_dir "$STATE")"
@@ -104,7 +126,7 @@ if (( IF_CHANGED )) && [[ -n $CURRENT_DIR && -f $CURRENT_DIR/manual/index.html ]
     # Offline (or site unreachable): keep the working copy, say nothing.
     exit 0
   fi
-  if [[ -n $REMOTE_TAG && -f $STATE/remote-tag ]] && [[ $REMOTE_TAG == "$(cat "$STATE/remote-tag")" ]]; then
+  if [[ $HTTP_STATUS =~ ^2 && -n $REMOTE_TAG && -f $STATE/remote-tag ]] && [[ $REMOTE_TAG == "$(cat "$STATE/remote-tag")" ]]; then
     date +%s >"$STATE/last-check"
     exit 0
   fi
@@ -135,8 +157,12 @@ echo "Downloading $SITE -> $STAGING"
 # Foreground (manual) updates announce their start; background checks stay
 # silent unless they actually download something.
 (( IF_CHANGED )) || notify "Offline Manual" "Updating the $LANG_CODE manual — downloading the latest version (this can take a few minutes)."
-if ! python3 "$PLUGIN_DIR/bin/_mirror.py" --site "$(site_for_language "$LANG_CODE")" --out "$STAGING" \
-  --url-prefix "$LANG_CODE" --language-sites "$LANGMAP"; then
+MIRROR_CMD=(python3 "$PLUGIN_DIR/bin/_mirror.py" --site "$(site_for_language "$LANG_CODE")" --out "$STAGING" \
+  --url-prefix "$LANG_CODE" --language-sites "$LANGMAP")
+if command -v timeout >/dev/null 2>&1; then
+  MIRROR_CMD=(timeout --foreground 700s "${MIRROR_CMD[@]}")
+fi
+if ! "${MIRROR_CMD[@]}"; then
   notify "Offline Manual" "Update of the $LANG_CODE manual failed — your existing copy (if any) still works." critical
   exit 1
 fi
@@ -157,6 +183,10 @@ mv -Tf "$STATE/.current.tmp.$$" "$STATE/current"
 printf '%s' "$REMOTE_TAG" >"$STATE/remote-tag"
 date +%s >"$STATE/last-check"
 date +%s >"$STATE/last-success"
+
+# Reflect the new version in the served root immediately (picker links),
+# without waiting for the next manual-launch.
+refresh_served_root "$(state_root)" || true
 
 # Keep the two newest versions (the previous one is the fallback).
 while read -r old; do

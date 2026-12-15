@@ -2,10 +2,10 @@
 
 Read the [Omarchy manual](https://omarchy.org/manual/) **fully offline**.
 
-This plugin downloads a copy of the manual (in your system language) to your
-machine, keeps it updated when you're online, and opens the latest downloaded
-copy from a bar widget — and, if you run the one-time installer, from the
-existing `omarchy launch manual` command. No internet? The manual still opens.
+This plugin downloads a copy of the manual (English plus your system
+language) to your machine, keeps it updated when you're online, and opens
+the latest downloaded copy from a bar widget. No internet? The manual still
+opens.
 
 ```
 omarchy plugin add https://github.com/minimo-io/omarchy-offline-manual.git --enable
@@ -31,13 +31,17 @@ identical to the official site.*
      ```
    - First launch of the widget/command downloads automatically too.
 
-3. **(Optional, recommended) Make the existing command use it**
+3. **(Optional) Add a command + app-menu entry**
    ```bash
    ~/.config/omarchy/plugins/io.github.minimo-io.offline-manual/install.sh
    ```
-   After this, `omarchy launch manual` — from the terminal, the menu, or a
-   keybinding — opens the latest offline copy. This one step uses `sudo`;
-   everything else runs as your user.
+   This user-scoped step (no `sudo`, nothing outside your own
+   `~/.local` directory) adds an `omarchy-offline-manual` command and an
+   **Offline Manual** app-menu entry. Omarchy's own
+   `omarchy launch manual` command is intentionally left unchanged — a
+   system-wide launcher must never delegate to user-writable code — so use
+   the bar widget, the new command, or the app-menu entry for the offline
+   copy.
 
 That's it. Disconnect the network and open the manual — it works.
 
@@ -45,7 +49,7 @@ That's it. Disconnect the network and open the manual — it works.
 
 | Action | How |
 | --- | --- |
-| Open the manual | Click the book icon in the bar, or run `omarchy launch manual` (after `install.sh`) |
+| Open the manual | Click the book icon in the bar, or run `omarchy-offline-manual` (after `install.sh`) |
 | Manual options | Right-click the bar icon: *Open* / *Update manual now* |
 | Update the copy now | `bin/manual-update` (in the plugin folder) |
 | Check what's downloaded | `bin/manual-status` |
@@ -92,9 +96,9 @@ most once a day (on launch), or on demand with `bin/manual-update --lang <code> 
   background it checks once a day whether the site changed (ETag /
   Last-Modified) and downloads a new version if so. The *next* launch opens
   the newest copy.
-- **After an OS update:** the post-update hook installed by `install.sh`
-  restores the command delegate (an Omarchy update overwrites it) and
-  refreshes the manual.
+- **After an OS update:** nothing to restore — the plugin never modifies
+  system files, so updates can't break it. The next launch's background
+  check refreshes the copy if the site changed.
 - **Manually:** right-click → *Update manual now*, or `bin/manual-update`.
 
 You'll always know what's happening: a manual update sends a notification
@@ -118,9 +122,9 @@ a fallback.
   everything becomes a language-prefixed absolute path (`/en/…`, `/de/…`) —
   the same URL string on every page, so the site's client-side router swaps
   pages (and keeps their stylesheets) exactly as it does on the official
-  site. The one-time installer step is manual on purpose: `omarchy plugin
-  add` never executes anything, so a human runs `install.sh` to wire the
-  existing `omarchy launch manual` command to the offline copy.
+  site. `install.sh` is manual on purpose (`omarchy plugin add` never
+  executes anything) and strictly user-scoped: it only writes a command
+  wrapper and a desktop entry under `~/.local`, never system files.
 - Copies live *outside* the plugin folder so `omarchy plugin update` never
   trips over downloaded data, one directory per language:
   - `~/.local/share/io.github.minimo-io.offline-manual/<language>/versions/…`
@@ -140,8 +144,8 @@ a fallback.
 | Environment variable | Effect |
 | --- | --- |
 | `OMARCHY_OFFLINE_MANUAL_PORT` | Local server port (default `8931`) |
-| `OMARCHY_OFFLINE_MANUAL_NO_UPDATE=1` | Launch never checks for a newer copy |
-| `OMARCHY_OFFLINE_MANUAL_NO_DOWNLOAD=1` | Launch fails instead of downloading when no copy exists |
+| `OMARCHY_OFFLINE_MANUAL_NO_UPDATE=1` | Launch never checks for a newer copy (only the exact value `1` enables these switches) |
+| `OMARCHY_OFFLINE_MANUAL_NO_DOWNLOAD=1` | Launch never downloads: fails fast when no copy exists, and suppresses background downloads when one does |
 | `OMARCHY_OFFLINE_MANUAL_LANG` | Force a manual language (e.g. `de`, `pt-BR`) instead of the system language; same as `--lang` |
 
 Commands: `bin/manual-update [--lang <code>] [--if-changed] [--force]`,
@@ -154,17 +158,42 @@ Commands: `bin/manual-update [--lang <code>] [--if-changed] [--force]`,
 - `python3`, `curl`, `jq` (all ship with Omarchy), a Chromium-based browser
 - Internet **once**, to make the first download
 
+## Migrating from versions ≤ 1.0.0
+
+Old versions optionally replaced the system launcher
+(`/usr/share/omarchy/bin/omarchy-launch-manual`) with a delegate and
+installed a post-update hook. That system-wide delegation was removed for
+security reasons: a system launcher must never execute user-writable code.
+`uninstall.sh` removes the hook and delegate store for you; the system
+file itself must be restored once by hand:
+
+```bash
+rm -f ~/.config/omarchy/hooks/post-update.d/offline-manual.hook
+rm -f ~/.local/share/io.github.minimo-io.offline-manual/omarchy-launch-manual.delegate
+sudo rm /usr/share/omarchy/bin/omarchy-launch-manual
+sudo ln -s /usr/bin/omarchy-launch-manual /usr/share/omarchy/bin/omarchy-launch-manual
+ls -l /usr/share/omarchy/bin/omarchy-launch-manual   # should show a symlink
+```
+
+(If `/usr/bin/omarchy-launch-manual` doesn't exist on your install instead
+reinstall the `omarchy` package with your distro's tooling.) After that,
+run the new `./install.sh` for the user-scoped command/app-menu entry. The
+new installer refuses to run while a legacy delegate is still present.
+
 ## Uninstall
 
 ```bash
 cd ~/.config/omarchy/plugins/io.github.minimo-io.offline-manual
-./uninstall.sh            # keep the downloaded copy, restore stock command
-# ./uninstall.sh --purge  # also delete the downloaded manual and state
+./uninstall.sh            # remove command + app-menu entry, keep downloads
+# ./uninstall.sh --purge  # also stop the local server and delete all data
 omarchy plugin remove io.github.minimo-io.offline-manual
 ```
 
-If you remove the plugin without uninstalling first, the installed command
-delegate simply falls back to opening the online manual — nothing breaks.
+Without `--purge` your downloaded copies stay on disk (and the already
+running local server keeps serving them) until you remove the state
+directory yourself. Removing the plugin without uninstalling first just
+leaves unused files in `~/.local/bin` / `~/.local/share/applications` —
+nothing breaks.
 
 ## Troubleshooting
 
@@ -172,9 +201,10 @@ delegate simply falls back to opening the online manual — nothing breaks.
   download. Connect once and launch again (or run `bin/manual-update`).
 - **Port 8931 already in use** — set `OMARCHY_OFFLINE_MANUAL_PORT` to a free
   port for widget/command launches in that shell.
-- **`omarchy launch manual` opened the website again** — an Omarchy update
-  overwrote the delegate and the hook couldn't restore it without permission.
-  Run `install.sh` once more; it explains what it installs.
+- **`omarchy launch manual` opened the website** — that's now intentional:
+  the stock command is never modified (see *Migrating from versions
+  ≤ 1.0.0* if an old delegate is still installed). Use the bar widget,
+  `omarchy-offline-manual`, or the app-menu entry for the offline copy.
 - **Wrong language** — the manual follows your Omarchy language
   (`omarchy-language`). Override with `OMARCHY_OFFLINE_MANUAL_LANG=de` or
   `bin/manual-launch --lang de`.
@@ -187,11 +217,17 @@ delegate simply falls back to opening the online manual — nothing breaks.
 
 - Downloads come from one fixed HTTPS source: your language's official
   Omarchy site (`omarchy.org` or your locale's domain), path `/manual/` only.
+  The mirror strictly decodes/canonicalizes every path before checking it
+  against the allow-list, verifies every write stays inside its staging
+  directory, only follows redirects to the same HTTPS origin, and enforces
+  total size/file/request/time budgets across the whole crawl — a failed
+  or over-budget download never replaces your previous working copy.
 - The local server binds to `127.0.0.1` only — the copy is never exposed to
-  your network.
+  your network. The scripts also refuse to run as root.
 - `omarchy plugin add` runs nothing; review the scripts before enabling, as
-  with any shell plugin. The only `sudo` use is the optional, user-run
-  `install.sh` (one file copy + one hook file). No passwordless sudo rules.
+  with any shell plugin. Nothing in this plugin uses `sudo` or writes
+  outside your own `~/.local` directory (migrating from ≤ 1.0.0 is the one
+  manual exception documented above).
 - No telemetry beyond the manual site's own assets, which are downloaded
   once and served locally afterwards.
 

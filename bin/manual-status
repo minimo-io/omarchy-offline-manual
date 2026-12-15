@@ -1,5 +1,5 @@
 #!/bin/bash
-# Print the state of the offline manual copy (language, version, size, ...).
+# Print the state of the offline manual copies (per language, plus server).
 
 set -uo pipefail
 
@@ -7,33 +7,60 @@ source "$(dirname -- "${BASH_SOURCE[0]}")/_common.sh"
 
 LANG_CODE="$(current_language)"
 STATE="$(state_dir)"
-CURRENT_DIR="$(current_version_dir "$STATE")"
+ROOT_DIR="$(state_root)"
+LOCALES="${OMARCHY_PATH:-/usr/share/omarchy}/default/i18n/locales.json"
 
-echo "Language:      $LANG_CODE ($(site_for_language "$LANG_CODE"))"
-echo "State dir:     $STATE"
+echo "System language: $LANG_CODE ($(site_for_language "$LANG_CODE"))"
+echo "State dir:       $ROOT_DIR"
+echo
 
-DOWNLOADED=""
-for dir in "$(state_root)"/*/; do
+echo "Downloaded languages:"
+found=0
+for dir in "$ROOT_DIR"/*/; do
   [[ -d $dir ]] || continue
   code="$(basename "$dir")"
   [[ $code == "served" ]] && continue
-  [[ -f $dir/current/manual/index.html ]] && DOWNLOADED+="$code "
+  [[ -f $dir/current/manual/index.html ]] || continue
+  found=1
+  name="$code"
+  if [[ -f $LOCALES ]] && command -v jq >/dev/null 2>&1; then
+    _name="$(jq -r --arg c "$code" '.[$c].name // empty' "$LOCALES" 2>/dev/null || true)"
+    [[ -n $_name ]] && name="$_name"
+  fi
+  version_path="$(readlink -f "$dir/current" 2>/dev/null || echo "$dir/current")"
+  version="$(basename "$version_path")"
+  updated=""
+  meta="$dir/$version.meta"
+  if [[ -f $meta ]]; then
+    downloaded_at="$(sed -n 's/^downloaded_at=//p' "$meta" | head -n 1)"
+    [[ -n $downloaded_at ]] && updated="$(date -d "$downloaded_at" '+%Y-%m-%d %H:%M' 2>/dev/null || true)"
+  fi
+  size="$(du -sh "$version_path" 2>/dev/null | cut -f1)"
+  printf '  %-8s %-24s version %s  updated %s  %s\n' "$code" "$name" "$version" "${updated:-unknown}" "$size"
 done
-echo "Downloaded:    ${DOWNLOADED:-(none)}"
-echo "All languages: $(jq -r 'keys | length' "${OMARCHY_PATH:-/usr/share/omarchy}/default/i18n/locales.json" 2>/dev/null || echo '?') available via manual-update --lang <code> / --all-languages"
+(( found )) || echo "  (none — run manual-update while online)"
 
-if [[ -n ${CURRENT_DIR:-} && -f $CURRENT_DIR/manual/index.html ]]; then
-  echo "Current:       $(basename "$CURRENT_DIR")"
-  echo "Size:          $(du -sh "$CURRENT_DIR" 2>/dev/null | cut -f1)"
-  META="$STATE/$(basename "$CURRENT_DIR").meta"
-  [[ -f $META ]] && sed 's/^/  /' "$META"
-else
-  echo "Current:       none (run manual-update while online)"
-fi
+echo
+echo "Local server:"
+server_found=0
+for pid_file in "$ROOT_DIR"/server-*.pid; do
+  [[ -f $pid_file ]] || continue
+  server_found=1
+  pid="$(cat "$pid_file" 2>/dev/null || true)"
+  port="$(basename "$pid_file" | sed -n 's/server-\([0-9]*\)\.pid/\1/p')"
+  if [[ $pid =~ ^[0-9]+$ ]] && [[ -r /proc/$pid/cmdline ]] &&
+    tr '\0' ' ' <"/proc/$pid/cmdline" | grep -q "http.server"; then
+    echo "  port ${port:-?}: running (pid $pid) — http://127.0.0.1:$port/"
+  else
+    echo "  port ${port:-?}: not running (stale pidfile $pid_file)"
+  fi
+done
+(( server_found )) || echo "  (none started yet)"
 
+echo
 if [[ -f $STATE/last-check ]]; then
-  echo "Last check:    $(date -d "@$(cat "$STATE/last-check")" '+%Y-%m-%d %H:%M' 2>/dev/null || cat "$STATE/last-check")"
+  echo "Last check ($LANG_CODE):    $(date -d "@$(cat "$STATE/last-check")" '+%Y-%m-%d %H:%M' 2>/dev/null || cat "$STATE/last-check")"
 fi
 if [[ -f $STATE/last-success ]]; then
-  echo "Last download: $(date -d "@$(cat "$STATE/last-success")" '+%Y-%m-%d %H:%M' 2>/dev/null || cat "$STATE/last-success")"
+  echo "Last download ($LANG_CODE): $(date -d "@$(cat "$STATE/last-success")" '+%Y-%m-%d %H:%M' 2>/dev/null || cat "$STATE/last-success")"
 fi

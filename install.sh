@@ -1,89 +1,110 @@
 #!/bin/bash
-# One-time install: make the existing `omarchy launch manual` command open
-# the latest offline copy instead of the website.
+# User-scoped setup: add an `omarchy-offline-manual` command and an
+# app-menu entry that open the locally downloaded manual.
 #
-# What it does:
-#   1. Installs a tiny delegate as /usr/share/omarchy/bin/omarchy-launch-manual
-#      (needs sudo). The delegate calls this plugin's bin/manual-launch and
-#      falls back to the stock online manual if the plugin is removed.
-#   2. Installs a post-update hook that puts the delegate back after an
-#      Omarchy update overwrites it, and refreshes the offline copy.
+# This installer is deliberately boring: no privileges, no writes outside
+# your own ~/.local directory, and it never touches Omarchy's own files
+# (the stock `omarchy launch manual` command is left exactly as shipped).
 #
 # Run it from the installed plugin folder:
 #   ~/.config/omarchy/plugins/io.github.minimo-io.offline-manual/install.sh
 #
-# Undo with ./uninstall.sh. Test overrides (used by the plugin's own tests):
-#   OMARCHY_OFFLINE_MANUAL_SYSTEM_LAUNCHER, OMARCHY_OFFLINE_MANUAL_HOOK
+# Undo with ./uninstall.sh.
 
 set -euo pipefail
 
+if [[ ${EUID:-$(id -u)} -eq 0 && -z ${OMARCHY_OFFLINE_MANUAL_ALLOW_ROOT:-} ]]; then
+  echo "install.sh: refusing to run as root (per-user plugin; run as yourself)" >&2
+  exit 1
+fi
+
 PLUGIN_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 PLUGIN_ID="io.github.minimo-io.offline-manual"
-DEST="${OMARCHY_OFFLINE_MANUAL_SYSTEM_LAUNCHER:-/usr/share/omarchy/bin/omarchy-launch-manual}"
-HOOK="${OMARCHY_OFFLINE_MANUAL_HOOK:-$HOME/.config/omarchy/hooks/post-update.d/offline-manual.hook}"
-STATE_ROOT="${XDG_DATA_HOME:-$HOME/.local/share}/$PLUGIN_ID"
-DELEGATE_STORE="$STATE_ROOT/omarchy-launch-manual.delegate"
 
-install_file() {
-  local src="$1" dst="$2"
-  if [[ -w $(dirname -- "$dst") ]]; then
-    install -m 0755 "$src" "$dst"
-  else
-    sudo install -m 0755 "$src" "$dst"
-  fi
+if [[ $(basename -- "$PLUGIN_DIR") != "$PLUGIN_ID" && -z ${OMARCHY_OFFLINE_MANUAL_ALLOW_DEV_CHECKOUT:-} ]]; then
+  echo "install.sh: run this from the installed plugin folder" >&2
+  echo "  ~/.config/omarchy/plugins/$PLUGIN_ID/install.sh" >&2
+  exit 1
+fi
+
+BIN_DIR="${OMARCHY_OFFLINE_MANUAL_BIN_DIR:-$HOME/.local/bin}"
+APPS_DIR="${OMARCHY_OFFLINE_MANUAL_APPS_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/applications}"
+STATE_ROOT="${OMARCHY_OFFLINE_MANUAL_STATE_ROOT:-${XDG_DATA_HOME:-$HOME/.local/share}/$PLUGIN_ID}"
+LEGACY_HOOK="${OMARCHY_OFFLINE_MANUAL_LEGACY_HOOK:-${XDG_CONFIG_HOME:-$HOME/.config}/omarchy/hooks/post-update.d/offline-manual.hook}"
+LEGACY_DEST="${OMARCHY_OFFLINE_MANUAL_LEGACY_DEST:-/usr/share/omarchy/bin/omarchy-launch-manual}"
+LEGACY_STORE="$STATE_ROOT/omarchy-launch-manual.delegate"
+WRAPPER="$BIN_DIR/omarchy-offline-manual"
+DESKTOP_FILE="$APPS_DIR/$PLUGIN_ID.desktop"
+
+# --- Legacy migration guard -------------------------------------------------
+# Versions ≤ 1.0.0 installed a system-wide delegate + post-update hook.
+# Remove the user-owned leftovers (hook first, so nothing can reinstall
+# anything), then refuse to proceed while the delegate is still present:
+# a system file must be restored by its owner, following the README's
+# "Migrating from versions ≤ 1.0.0" instructions.
+LEGACY_MARKER=0
+if [[ -f $LEGACY_DEST ]] && grep -q "Installed by $PLUGIN_ID" "$LEGACY_DEST" 2>/dev/null; then
+  LEGACY_MARKER=1
+fi
+if [[ -e $LEGACY_HOOK || -e $LEGACY_STORE ]]; then
+  rm -f "$LEGACY_HOOK" "$LEGACY_STORE"
+  echo "Removed legacy offline-manual hook/delegate store."
+fi
+if (( LEGACY_MARKER )); then
+  echo "install.sh: a legacy system-wide delegate is still installed at" >&2
+  echo "  $LEGACY_DEST" >&2
+  echo "Restore the stock launcher first (see 'Migrating from versions ≤ 1.0.0'" >&2
+  echo "in README.md), then run install.sh again." >&2
+  exit 1
+fi
+
+# --- Atomic file writer (mktemp in the target dir + rename) -----------------
+write_file() {
+  local path="$1" mode="$2" tmp
+  tmp="$(mktemp "$(dirname -- "$path")/.offline-manual-tmp.XXXXXX")"
+  cat >"$tmp"
+  chmod "$mode" "$tmp"
+  mv -f "$tmp" "$path"
 }
 
-mkdir -p "$STATE_ROOT" "$(dirname -- "$HOOK")"
+desktop_quote() {
+  local value="$1"
+  value=${value//\\/\\\\}
+  value=${value//\"/\\\"}
+  printf '"%s"' "$value"
+}
 
-# --- The delegate installed as the system launcher -------------------------
+mkdir -p "$BIN_DIR" "$APPS_DIR"
+
 LAUNCHER_PATH="$PLUGIN_DIR/bin/manual-launch"
-cat >"$DELEGATE_STORE" <<EOF
+write_file "$WRAPPER" 0755 <<EOF
 #!/bin/bash
-
-# omarchy:summary=Open the Omarchy manual in the current language
-# Installed by $PLUGIN_ID: prefer the offline manual, fall back online.
-
-MANUAL_LAUNCH=$(printf '%q' "$LAUNCHER_PATH")
-if [[ -x \$MANUAL_LAUNCH ]]; then
-  exec "\$MANUAL_LAUNCH" "\$@"
-fi
-
-# Stock Omarchy behaviour (plugin missing): open the manual website.
-site=\$(jq -r --arg code "\$(omarchy-language)" '.\[\$code].site // empty' "\$OMARCHY_PATH/default/i18n/locales.json")
-exec omarchy-launch-webapp "\${site:-https://omarchy.org/}manual/"
+# Offline Manual command (user-scoped wrapper; delete with uninstall.sh).
+exec $(printf '%q' "$LAUNCHER_PATH") "\$@"
 EOF
-chmod 0755 "$DELEGATE_STORE"
-install_file "$DELEGATE_STORE" "$DEST"
 
-# --- Post-update hook: restore the delegate + refresh the copy -------------
-cat >"$HOOK" <<EOF
-#!/bin/bash
-# Installed by $PLUGIN_ID: restore the offline-manual launcher after an
-# Omarchy update, then refresh the downloaded manual in the background.
-
-DELEGATE=$(printf '%q' "$DELEGATE_STORE")
-DEST=$(printf '%q' "$DEST")
-PLUGIN_DIR=$(printf '%q' "$PLUGIN_DIR")
-
-if [[ -f \$DELEGATE ]]; then
-  if [[ -w \$(dirname -- "\$DEST") ]]; then
-    install -m 0755 "\$DELEGATE" "\$DEST" 2>/dev/null || true
-  elif ! sudo -n install -m 0755 "\$DELEGATE" "\$DEST" 2>/dev/null; then
-    if command -v omarchy-notification-send >/dev/null 2>&1; then
-      omarchy-notification-send "Offline Manual" "Run \$PLUGIN_DIR/install.sh once to restore the offline manual command." >/dev/null 2>&1 || true
-    fi
-  fi
+if [[ -f /usr/share/omarchy/icon.png ]]; then
+  ICON="/usr/share/omarchy/icon.png"
+else
+  ICON="text-x-generic"
 fi
 
-if [[ -x \$PLUGIN_DIR/bin/manual-update ]]; then
-  mkdir -p "\${XDG_DATA_HOME:-\$HOME/.local/share}/$PLUGIN_ID"
-  nohup "\$PLUGIN_DIR/bin/manual-update" --if-changed >>"\${XDG_DATA_HOME:-\$HOME/.local/share}/$PLUGIN_ID/post-update.log" 2>&1 &
-fi
+write_file "$DESKTOP_FILE" 0644 <<EOF
+[Desktop Entry]
+Type=Application
+Name=Offline Manual
+Comment=Open the locally downloaded Omarchy manual (works offline)
+Exec=$(desktop_quote "$WRAPPER")
+Icon=$ICON
+Terminal=false
+Categories=Utility;Documentation;
 EOF
-chmod 0755 "$HOOK"
 
-echo "Installed the offline-manual delegate as: $DEST"
-echo "Installed the post-update hook as:        $HOOK"
+echo "Installed:"
+echo "  $WRAPPER"
+echo "  $DESKTOP_FILE"
 echo
-echo "Try it:  omarchy launch manual"
-echo "(First launch downloads the manual while online; after that it works offline.)"
+echo "Open the offline manual with the bar widget, the app-menu entry, or:"
+echo "  omarchy-offline-manual              (add ~/.local/bin to PATH if needed)"
+echo "  omarchy-offline-manual --lang es-MX # any other downloaded language"
+echo "(The stock 'omarchy launch manual' command is intentionally unchanged.)"

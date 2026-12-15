@@ -1,36 +1,53 @@
 #!/bin/bash
-# Undo install.sh: remove the post-update hook and restore the stock
-# Omarchy manual launcher. Downloaded manual data is kept unless --purge.
+# Undo install.sh (user-scoped): remove the wrapper command and app-menu
+# entry. Downloaded manual data is kept unless --purge.
 #
-#   ./uninstall.sh           Restore stock online behaviour, keep the copy.
-#   ./uninstall.sh --purge   Also delete the downloaded manual and state.
+#   ./uninstall.sh           Remove wiring, keep downloaded copies.
+#   ./uninstall.sh --purge   Also stop the local server and delete all data.
 #
+# Machines upgraded from versions ≤ 1.0.0 may still have a legacy
+# system-wide delegate: this script removes the legacy hook and delegate
+# store, and restores the stock launcher when it can write it directly.
+# Otherwise it prints where the manual restore steps are (README:
+# "Migrating from versions ≤ 1.0.0") and exits non-zero.
 # Run this BEFORE `omarchy plugin remove io.github.minimo-io.offline-manual`.
 
 set -euo pipefail
 
+if [[ ${EUID:-$(id -u)} -eq 0 && -z ${OMARCHY_OFFLINE_MANUAL_ALLOW_ROOT:-} ]]; then
+  echo "uninstall.sh: refusing to run as root (per-user plugin; run as yourself)" >&2
+  exit 1
+fi
+
 PLUGIN_ID="io.github.minimo-io.offline-manual"
-DEST="${OMARCHY_OFFLINE_MANUAL_SYSTEM_LAUNCHER:-/usr/share/omarchy/bin/omarchy-launch-manual}"
-HOOK="${OMARCHY_OFFLINE_MANUAL_HOOK:-$HOME/.config/omarchy/hooks/post-update.d/offline-manual.hook}"
-STATE_ROOT="${XDG_DATA_HOME:-$HOME/.local/share}/$PLUGIN_ID"
+BIN_DIR="${OMARCHY_OFFLINE_MANUAL_BIN_DIR:-$HOME/.local/bin}"
+APPS_DIR="${OMARCHY_OFFLINE_MANUAL_APPS_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/applications}"
+STATE_ROOT="${OMARCHY_OFFLINE_MANUAL_STATE_ROOT:-${XDG_DATA_HOME:-$HOME/.local/share}/$PLUGIN_ID}"
+LEGACY_HOOK="${OMARCHY_OFFLINE_MANUAL_LEGACY_HOOK:-${XDG_CONFIG_HOME:-$HOME/.config}/omarchy/hooks/post-update.d/offline-manual.hook}"
+LEGACY_DEST="${OMARCHY_OFFLINE_MANUAL_LEGACY_DEST:-/usr/share/omarchy/bin/omarchy-launch-manual}"
+LEGACY_STORE="$STATE_ROOT/omarchy-launch-manual.delegate"
 
 PURGE=0
-[[ ${1:-} == "--purge" ]] && PURGE=1
+for arg in "$@"; do
+  case "$arg" in
+    --purge) PURGE=1 ;;
+    *) echo "uninstall.sh: unknown argument: $arg (usage: uninstall.sh [--purge])" >&2; exit 2 ;;
+  esac
+done
 
-install_file() {
-  local src="$1" dst="$2"
-  if [[ -w $(dirname -- "$dst") ]]; then
-    install -m 0755 "$src" "$dst"
-  else
-    sudo install -m 0755 "$src" "$dst"
-  fi
-}
+INCOMPLETE=0
 
-rm -f "$HOOK"
+# Legacy hook and delegate store first, so nothing can reinstall anything.
+rm -f "$LEGACY_HOOK" "$LEGACY_STORE"
 
-TMP="$(mktemp)"
-trap 'rm -f "$TMP"' EXIT
-cat >"$TMP" <<'EOF'
+# Remove user-scoped wiring.
+rm -f "$BIN_DIR/omarchy-offline-manual" "$APPS_DIR/$PLUGIN_ID.desktop"
+
+# Restore the stock system launcher if a legacy delegate is still present.
+if [[ -f $LEGACY_DEST ]] && grep -q "Installed by $PLUGIN_ID" "$LEGACY_DEST" 2>/dev/null; then
+  if [[ -w $(dirname -- "$LEGACY_DEST") ]]; then
+    TMP="$(mktemp "$(dirname -- "$LEGACY_DEST")/.offline-manual-tmp.XXXXXX")"
+    cat >"$TMP" <<'EOF'
 #!/bin/bash
 
 # omarchy:summary=Open the Omarchy manual in the current language
@@ -39,10 +56,21 @@ cat >"$TMP" <<'EOF'
 site=$(jq -r --arg code "$(omarchy-language)" '.[$code].site // empty' "$OMARCHY_PATH/default/i18n/locales.json")
 exec omarchy-launch-webapp "${site:-https://omarchy.org/}manual/"
 EOF
-install_file "$TMP" "$DEST"
+    chmod 0755 "$TMP"
+    mv -f "$TMP" "$LEGACY_DEST"
+    echo "Restored the stock system launcher: $LEGACY_DEST"
+  else
+    echo "A legacy system delegate is still installed at: $LEGACY_DEST" >&2
+    echo "Restore it following 'Migrating from versions ≤ 1.0.0' in README.md," >&2
+    echo "then this uninstall is complete." >&2
+    INCOMPLETE=1
+  fi
+fi
 
 if (( PURGE )); then
-  for pid_file in "$STATE_ROOT"/*/server-*.pid; do
+  # Stop the local server (current root-level and legacy per-language
+  # pidfiles), verifying each PID really is our http.server first.
+  for pid_file in "$STATE_ROOT"/server-*.pid "$STATE_ROOT"/*/server-*.pid; do
     [[ -f $pid_file ]] || continue
     pid="$(cat "$pid_file" 2>/dev/null || true)"
     if [[ $pid =~ ^[0-9]+$ ]] && [[ -r /proc/$pid/cmdline ]] &&
@@ -54,5 +82,9 @@ if (( PURGE )); then
   echo "Removed downloaded manual data: $STATE_ROOT"
 fi
 
-echo "Restored the stock manual launcher: $DEST"
+if (( INCOMPLETE )); then
+  exit 1
+fi
+
+echo "Removed user-scoped offline-manual wiring."
 echo "Now safe to run: omarchy plugin remove $PLUGIN_ID"
