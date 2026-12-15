@@ -9,6 +9,8 @@ opens.
 
 [![Marketplace: published and verified](https://img.shields.io/badge/Omarchy%20Marketplace-published%20%26%20verified-2ea44f)](https://plugins.omarchy.org/plugin.html?id=io.github.minimo-io.offline-manual)
 
+Marketplace review: [submission and maintainer review](https://github.com/omacom/omarchy-plugin-marketplace/issues/17749#issuecomment-7574377354).
+
 ```
 omarchy plugin add https://github.com/minimo-io/omarchy-offline-manual.git --enable
 ```
