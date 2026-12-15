@@ -7,6 +7,8 @@ language) to your machine, keeps it updated when you're online, and opens
 the latest downloaded copy from a bar widget. No internet? The manual still
 opens.
 
+[![Marketplace: published and verified](https://img.shields.io/badge/Omarchy%20Marketplace-published%20%26%20verified-2ea44f)](https://plugins.omarchy.org/plugin.html?id=io.github.minimo-io.offline-manual)
+
 ```
 omarchy plugin add https://github.com/minimo-io/omarchy-offline-manual.git --enable
 ```
